@@ -10,7 +10,10 @@
 export const IpcChannel = {
   AppGetInfo: 'app:get-info',
   AdbGetStatus: 'adb:get-status',
-  AdbRediscover: 'adb:rediscover'
+  AdbRediscover: 'adb:rediscover',
+  DevicesGetSnapshot: 'devices:get-snapshot',
+  /** Main → renderer push event carrying a DevicesSnapshot. */
+  DevicesChanged: 'devices:changed'
 } as const
 
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel]
@@ -76,6 +79,70 @@ export type AdbStatus =
   | { state: 'found'; adb: AdbInfo; checked: AdbCandidateResult[] }
   | { state: 'not-found'; checked: AdbCandidateResult[] }
 
+/**
+ * ADB connection states (see `adb devices`). Anything unrecognized maps to
+ * 'unknown'; the raw text is kept in `DeviceSummary.rawState`.
+ */
+export type DeviceConnectionState =
+  | 'device'
+  | 'unauthorized'
+  | 'authorizing'
+  | 'connecting'
+  | 'offline'
+  | 'bootloader'
+  | 'recovery'
+  | 'sideload'
+  | 'rescue'
+  | 'no-permissions'
+  | 'unknown'
+
+/** Read from `getprop`. Any value may be missing on some OEMs/versions. */
+export interface DeviceInfo {
+  manufacturer: string | null
+  brand: string | null
+  model: string | null
+  /** Retail name, e.g. "Mi 10i", when the OEM provides one. */
+  marketName: string | null
+  /** e.g. "12" */
+  androidRelease: string | null
+  /** API level, e.g. 31 */
+  sdkLevel: number | null
+}
+
+export type DeviceInfoState =
+  | { status: 'unavailable' }
+  | { status: 'loading' }
+  | { status: 'ready'; data: DeviceInfo }
+  | { status: 'error'; message: string }
+
+export interface DeviceSummary {
+  serial: string
+  state: DeviceConnectionState
+  /** State text exactly as adb reported it. */
+  rawState: string
+  /** Properties are only readable once the device is in the 'device' state. */
+  info: DeviceInfoState
+}
+
+export type TrackerState =
+  /** Looking for adb / starting the adb server and tracker. */
+  | 'starting'
+  /** Receiving live device updates. */
+  | 'running'
+  /** Tracking stopped unexpectedly; retrying automatically. */
+  | 'restarting'
+  /** No usable adb executable; see the adb status panel. */
+  | 'no-adb'
+
+export interface DevicesSnapshot {
+  /** Increases with every update, so a stale snapshot can be ignored. */
+  seq: number
+  tracker: TrackerState
+  /** Human-readable detail for 'restarting'. */
+  trackerMessage: string | null
+  devices: DeviceSummary[]
+}
+
 /** The API exposed to the renderer as `window.droidvault`. */
 export interface DroidVaultApi {
   app: {
@@ -84,7 +151,12 @@ export interface DroidVaultApi {
   adb: {
     /** Locates adb on first call; later calls return the cached result. */
     getStatus(): Promise<IpcResult<AdbStatus>>
-    /** Searches again, e.g. after the user installs platform-tools. */
+    /** Searches again, e.g. after the user installs platform-tools. Restarts device tracking. */
     rediscover(): Promise<IpcResult<AdbStatus>>
+  }
+  devices: {
+    getSnapshot(): Promise<IpcResult<DevicesSnapshot>>
+    /** Subscribes to live updates. Returns an unsubscribe function. */
+    onChanged(listener: (snapshot: DevicesSnapshot) => void): () => void
   }
 }

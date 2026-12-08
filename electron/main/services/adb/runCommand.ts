@@ -113,6 +113,73 @@ export function runCommand(file: string, args: readonly string[], options: RunOp
   })
 }
 
+export interface ProcessExit {
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  /** Last part of stderr, for diagnostics. */
+  stderr: string
+  /** Set when the process could not be started. */
+  error?: NodeJS.ErrnoException
+}
+
+export interface ProcessHandle {
+  /** Resolves once the process has exited (or failed to start). Never rejects. */
+  readonly exited: Promise<ProcessExit>
+  /** SIGTERM, then SIGKILL if it is still running after a grace period. */
+  kill(): void
+}
+
+export interface StartProcessOptions {
+  /** Receives stdout as it arrives; nothing is accumulated here. */
+  onStdout: (chunk: Buffer) => void
+  maxStderrBytes?: number
+  env?: NodeJS.ProcessEnv
+}
+
+/**
+ * Starts a long-running process (e.g. `adb track-devices`) with an
+ * argument array and no shell, streaming its stdout to a callback.
+ */
+export function startProcess(file: string, args: readonly string[], options: StartProcessOptions): ProcessHandle {
+  const child = spawn(file, [...args], {
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: options.env
+  })
+
+  const stderr = new BoundedBuffer(options.maxStderrBytes ?? 64 * 1024)
+  child.stdout.on('data', (chunk: Buffer) => options.onStdout(chunk))
+  child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
+
+  let killTimer: NodeJS.Timeout | undefined
+  let exitedFlag = false
+
+  const exited = new Promise<ProcessExit>((resolve) => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      if (exitedFlag) return
+      exitedFlag = true
+      resolve({ exitCode: null, signal: null, stderr: stderr.toString(), error })
+    })
+    child.once('close', (exitCode, signal) => {
+      if (killTimer) clearTimeout(killTimer)
+      if (exitedFlag) return
+      exitedFlag = true
+      resolve({ exitCode, signal, stderr: stderr.toString() })
+    })
+  })
+
+  return {
+    exited,
+    kill() {
+      if (exitedFlag || child.exitCode !== null || child.signalCode !== null) return
+      child.kill('SIGTERM')
+      killTimer ??= setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS)
+      killTimer.unref()
+    }
+  }
+}
+
 /** Collects chunks up to a byte limit; decodes once at the end so multi-byte characters are not split. */
 class BoundedBuffer {
   private readonly chunks: Buffer[] = []

@@ -13,3 +13,6 @@ export const AdbGetStatusInput = z.undefined()
 
 /** `adb:rediscover` takes no arguments. */
 export const AdbRediscoverInput = z.undefined()
+
+/** `devices:get-snapshot` takes no arguments. */
+export const DevicesGetSnapshotInput = z.undefined()

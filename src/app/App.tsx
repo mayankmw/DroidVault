@@ -1,4 +1,5 @@
 import { AdbStatusPanel } from '../features/adb/AdbStatusPanel'
+import { DevicesPanel } from '../features/devices/DevicesPanel'
 import { RuntimePanel } from './RuntimePanel'
 
 export function App() {
@@ -8,6 +9,7 @@ export function App() {
         <h1 className="text-2xl font-semibold tracking-tight">DroidVault</h1>
         <p className="text-neutral-500 dark:text-neutral-400">Milestone 0 — technical proof of concept</p>
       </header>
+      <DevicesPanel />
       <AdbStatusPanel />
       <RuntimePanel />
     </main>

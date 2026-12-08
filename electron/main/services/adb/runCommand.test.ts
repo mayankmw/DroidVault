@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { runCommand } from './runCommand'
+import { runCommand, startProcess } from './runCommand'
 
 // Use the Node binary running the tests as a portable, scriptable child process.
 const node = process.execPath
@@ -88,5 +88,32 @@ describe('runCommand', () => {
     await expect(runCommand('/nonexistent/adb', ['version'], { timeoutMs: 1000 })).rejects.toMatchObject({
       code: 'ENOENT'
     })
+  })
+})
+
+describe('startProcess', () => {
+  it('streams stdout chunks and reports the exit', async () => {
+    const chunks: string[] = []
+    const handle = startProcess(node, script('process.stdout.write("a"); setTimeout(() => { process.stdout.write("b"); process.stderr.write("warn"); process.exit(2) }, 50)'), {
+      onStdout: (chunk) => chunks.push(chunk.toString())
+    })
+    const exit = await handle.exited
+    expect(chunks.join('')).toBe('ab')
+    expect(exit).toMatchObject({ exitCode: 2, signal: null, stderr: 'warn' })
+    expect(exit.error).toBeUndefined()
+  })
+
+  it('kill() terminates a long-running process', async () => {
+    const handle = startProcess(node, script('setInterval(() => {}, 1000)'), { onStdout: () => {} })
+    setTimeout(() => handle.kill(), 100)
+    const exit = await handle.exited
+    expect(exit.signal).toBe('SIGTERM')
+  })
+
+  it('resolves (does not reject) when the executable is missing', async () => {
+    const handle = startProcess('/nonexistent/adb', ['track-devices'], { onStdout: () => {} })
+    const exit = await handle.exited
+    expect(exit.error?.code).toBe('ENOENT')
+    handle.kill() // no-op after exit
   })
 })

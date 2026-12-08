@@ -3,7 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { registerIpcHandlers } from './ipc'
 import { isAllowedRendererUrl } from './security'
+import { IpcChannel, type DevicesSnapshot } from '../../shared/ipc/contract'
 import { createAdbService } from './services/adb'
+import { createDeviceService } from './services/device'
 
 // Sandbox every renderer process, regardless of per-window settings.
 app.enableSandbox()
@@ -19,6 +21,16 @@ const rendererUrl =
     : pathToFileURL(join(__dirname, '../renderer/index.html'))
 
 const isTrustedSender = (url: string | undefined): boolean => isAllowedRendererUrl(url, rendererUrl)
+
+/** Pushes device updates to our own windows only. */
+function broadcastDevices(snapshot: DevicesSnapshot): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (!contents.isDestroyed() && isTrustedSender(contents.getURL())) {
+      contents.send(IpcChannel.DevicesChanged, snapshot)
+    }
+  }
+}
 
 function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -68,8 +80,15 @@ void app.whenReady().then(() => {
   )
   session.defaultSession.setPermissionCheckHandler(() => false)
 
-  registerIpcHandlers(ipcMain, { adb: createAdbService() }, isTrustedSender)
+  const adb = createAdbService()
+  const devices = createDeviceService(adb, broadcastDevices)
+  registerIpcHandlers(ipcMain, { adb, devices }, isTrustedSender)
   createMainWindow()
+  devices.start()
+
+  // Stop our tracker process on quit. The adb server itself is left
+  // running because other tools (Android Studio, a terminal) may share it.
+  app.on('will-quit', () => devices.stop())
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
