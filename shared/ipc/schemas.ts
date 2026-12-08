@@ -7,3 +7,9 @@ import { z } from 'zod'
 
 /** `app:get-info` takes no arguments. */
 export const AppGetInfoInput = z.undefined()
+
+/** `adb:get-status` takes no arguments. */
+export const AdbGetStatusInput = z.undefined()
+
+/** `adb:rediscover` takes no arguments. */
+export const AdbRediscoverInput = z.undefined()

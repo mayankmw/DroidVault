@@ -8,7 +8,9 @@
  */
 
 export const IpcChannel = {
-  AppGetInfo: 'app:get-info'
+  AppGetInfo: 'app:get-info',
+  AdbGetStatus: 'adb:get-status',
+  AdbRediscover: 'adb:rediscover'
 } as const
 
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel]
@@ -38,9 +40,51 @@ export interface AppInfo {
   arch: string
 }
 
+/** Where an adb candidate came from, in discovery order (spec §4.4). */
+export type AdbSource = 'settings' | 'bundled' | 'android-sdk' | 'homebrew' | 'path'
+
+export interface AdbInfo {
+  /** Absolute path of the adb executable DroidVault will run. */
+  path: string
+  source: AdbSource
+  /** ADB client version, e.g. "1.0.41". */
+  adbVersion: string
+  /** Platform-tools release, e.g. "36.0.0-13206524"; null for very old builds. */
+  platformToolsVersion: string | null
+}
+
+export type AdbCandidateOutcome =
+  /** No file at this path. */
+  | 'not-found'
+  /** A file exists but is not an executable regular file. */
+  | 'not-executable'
+  /** It ran, but did not identify itself as adb. */
+  | 'not-adb'
+  /** It could not be run, timed out, or exited with an error. */
+  | 'failed'
+  /** This is the adb DroidVault will use. */
+  | 'selected'
+
+export interface AdbCandidateResult {
+  path: string
+  source: AdbSource
+  outcome: AdbCandidateOutcome
+  detail?: string
+}
+
+export type AdbStatus =
+  | { state: 'found'; adb: AdbInfo; checked: AdbCandidateResult[] }
+  | { state: 'not-found'; checked: AdbCandidateResult[] }
+
 /** The API exposed to the renderer as `window.droidvault`. */
 export interface DroidVaultApi {
   app: {
     getInfo(): Promise<IpcResult<AppInfo>>
+  }
+  adb: {
+    /** Locates adb on first call; later calls return the cached result. */
+    getStatus(): Promise<IpcResult<AdbStatus>>
+    /** Searches again, e.g. after the user installs platform-tools. */
+    rediscover(): Promise<IpcResult<AdbStatus>>
   }
 }

@@ -47,6 +47,11 @@ is the source of truth:
   `src/` (React renderer), `shared/ipc` (`contract.ts` must stay
   dependency-free because the sandboxed preload bundles it; Zod schemas go
   in `schemas.ts`).
+- Every child process goes through
+  `electron/main/services/adb/runCommand.ts` (no shell, bounded output,
+  timeout, AbortSignal). Don't call `spawn`/`exec` elsewhere.
+- adb location: `AdbService.getExecutable()`; candidate order lives in
+  `electron/main/platform/adbLocations.ts`.
 - New IPC: add channel + types to `shared/ipc/contract.ts`, schema to
   `shared/ipc/schemas.ts`, register with `createInvokeHandler` in
   `electron/main/ipc/index.ts`, expose a named function in the preload.

@@ -13,6 +13,16 @@ database.
 - macOS (Apple Silicon or Intel)
 - Node.js 22.12+ (24 recommended)
 - pnpm 10+
+- Android SDK Platform-Tools (`adb`), for example
+  `brew install --cask android-platform-tools` or Android Studio's SDK
+  Manager. DroidVault looks for adb in this order: settings → bundled →
+  Android SDK (`$ANDROID_HOME`, `$ANDROID_SDK_ROOT`,
+  `~/Library/Android/sdk`) → Homebrew → `PATH`. The app shows which one
+  it picked.
+
+> Keep only one adb version in use. Two different adb versions sharing
+> the adb server keep restarting it ("adb server version doesn't match
+> this client"), which drops device connections.
 
 ## Setup
 

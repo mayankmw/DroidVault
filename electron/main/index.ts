@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { registerIpcHandlers } from './ipc'
 import { isAllowedRendererUrl } from './security'
+import { createAdbService } from './services/adb'
 
 // Sandbox every renderer process, regardless of per-window settings.
 app.enableSandbox()
@@ -67,7 +68,7 @@ void app.whenReady().then(() => {
   )
   session.defaultSession.setPermissionCheckHandler(() => false)
 
-  registerIpcHandlers(ipcMain, isTrustedSender)
+  registerIpcHandlers(ipcMain, { adb: createAdbService() }, isTrustedSender)
   createMainWindow()
 
   app.on('activate', () => {
