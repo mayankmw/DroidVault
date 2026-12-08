@@ -3,9 +3,10 @@
 **Document purpose:** Use this document as the source of truth when
 asking Claude to plan, implement, review, or extend DroidVault.
 
-**Product status:** Initial scope finalized\
+**Product status:** Initial scope finalized; revised 2026-12-08 to a
+hybrid MTP + ADB connection model (see §1.3, §4.8, Appendix A)\
 **Target platform:** macOS first; Windows later\
-**Connection:** USB only\
+**Connection:** USB only --- MTP by default, ADB optional\
 **Desktop framework:** Electron\
 **Product philosophy:** Local-first, user-controlled, filesystem-based.
 No cloud account, database, backup catalog, or permanent backup
@@ -22,16 +23,23 @@ Mac over a USB connection.
 
 It provides a polished graphical interface for:
 
--   Connecting to Android devices through ADB.
+-   Connecting to Android devices with no phone setup beyond choosing
+    **File transfer** in Android's USB prompt (MTP).
+-   Optionally using **USB debugging** (ADB) for faster transfers,
+    richer device information, and application management.
 -   Browsing accessible Android shared storage.
 -   Copying files and folders from Android to the Mac.
 -   Copying files and folders from the Mac to Android.
 -   Managing transfer progress and errors.
 -   Viewing basic device information.
--   Managing Android applications where ADB permits it.
+-   Managing Android applications where ADB permits it (ADB only).
 
 DroidVault is inspired by the simplicity and usefulness of OpenMTP, but
 aims to provide a broader Android desktop management experience.
+
+**Connection principle:** "Connect and go." File management must work
+without Developer options. ADB is an optional upgrade the user can turn
+on later; DroidVault never requires it for browsing or copying files.
 
 ## 1.2 Core product principle
 
@@ -57,7 +65,8 @@ model.
   Initial OS             macOS
   Future OS              Windows
   Device connection      USB only
-  Device communication   Android Debug Bridge (ADB)
+  Device communication   MTP by default; ADB optional (faster, advanced features)
+  MTP implementation     Native helper process, not an Electron native module (§4.8)
   Desktop framework      Electron
   Frontend               React + TypeScript
   Styling                Tailwind CSS + shadcn/ui
@@ -89,16 +98,29 @@ explicitly requests a change.
 
 ### A. Device connection
 
--   Detect Android devices connected over USB.
--   Display all connected ADB devices.
+-   Detect Android devices connected over USB, whether they expose MTP,
+    ADB, or both.
+-   Show each physical phone **once**, merging its MTP and ADB
+    connections (§4.9), with the connection modes currently available.
 -   Support selecting a device when multiple devices are connected.
--   Handle ADB states:
+-   Handle MTP situations:
+    -   phone connected but in "No data transfer"/charging mode --- ask
+        the user to choose **File transfer**;
+    -   phone locked --- ask the user to unlock it;
+    -   phone dropped out of File transfer mode during use (observed on
+        MIUI, Appendix A) --- detect it and ask the user to choose File
+        transfer again;
+    -   another app (OpenMTP, Android File Transfer, Image Capture)
+        holding the device --- name the likely app and ask the user to
+        quit it.
+-   Handle ADB states (when USB debugging is on):
     -   `device`
     -   `unauthorized`
     -   `offline`
     -   no devices detected
--   Explain how to enable Developer Options and USB debugging.
--   Explain how to approve the computer's RSA authorization prompt.
+-   Optional ADB onboarding: explain how to enable Developer options and
+    USB debugging and approve the RSA prompt, presented as an upgrade
+    ("faster transfers and app management"), never as a requirement.
 -   Detect disconnects and reconnects.
 -   Display useful connection troubleshooting guidance.
 -   Do not silently select the wrong device when multiple devices are
@@ -116,10 +138,13 @@ Display available information, such as:
 -   Device serial or a privacy-conscious local alias.
 -   Available storage information, where reliably obtainable.
 -   Battery status, where reliably obtainable.
--   Connection state.
+-   Connection state and available connection modes (MTP, ADB).
 
-Do not assume all device properties are available on every OEM or
-Android version. Show unavailable values honestly.
+Source per field: manufacturer, model, storage and battery are
+available over MTP; Android release, SDK level and build fingerprint
+require ADB. Do not assume all device properties are available on every
+OEM or Android version. Show unavailable values honestly, and say when
+a value needs USB debugging.
 
 ### C. Android file explorer
 
@@ -168,9 +193,14 @@ Do not create a permanent transfer-history product. Current-session task
 state is allowed and necessary for progress, cancellation, and error
 handling. Clear or discard transient state when appropriate.
 
+Transport: each transfer uses ADB when it is authorized for that device
+(measured 1.3--1.75× faster, Appendix A) and MTP otherwise, subject to
+a "Prefer ADB when available" setting (default on). The UI shows which
+transport a task uses. A task does not switch transport midway.
+
 ### E. Application manager --- post-MVP
 
-Potential features: - List installed packages. - Display package name. -
+Requires ADB; not available over MTP. Potential features: - List installed packages. - Display package name. -
 Display version information when available. - Distinguish system and
 user packages where possible. - Install APK files using ADB. - Uninstall
 eligible packages after explicit confirmation. - Export APKs when
@@ -267,26 +297,32 @@ Electron Preload
   v
 Electron Main Process
   |
-  +-- DeviceService
+  +-- DeviceRegistry        (one entry per phone; merges MTP + ADB, §4.9)
+  |     +-- MtpService      (default transport)
+  |     +-- AdbService      (optional transport)
   |
-  +-- AdbService
+  +-- FileExplorerService   (MTP or ADB backend per device)
   |
-  +-- FileExplorerService
+  +-- TransferService       (picks transport per task)
   |
-  +-- TransferService
-  |
-  +-- ApplicationService (post-MVP)
+  +-- ApplicationService    (post-MVP, ADB only)
   |
   +-- SettingsService
   |
   +-- PlatformAdapter
   |
-  v
-ADB executable / Android Platform Tools
-  |
-  | USB
-  v
-Android device
+  +---------------------------+
+  v                           v
+MTP helper process        ADB executable
+(libusb, stdio protocol)  (Android Platform Tools)
+  |                           |
+  +------------ USB ----------+
+                |
+                v
+         Android device
+   (File transfer mode exposes MTP;
+    USB debugging adds the ADB interface;
+    both can be active at the same time)
 ```
 
 ## 4.3 Recommended stack
@@ -305,7 +341,7 @@ Android device
   Package manager         pnpm
   Testing                 Vitest
   UI/e2e testing          Playwright where practical
-  Android communication   ADB
+  Android communication   MTP (default) via native helper; ADB (optional)
   Persistence             JSON settings only, if required
   Database                None
 
@@ -313,9 +349,11 @@ Use a maintained Electron + Vite + React + TypeScript
 starter/configuration. Verify current package compatibility before
 selecting versions.
 
-## 4.4 ADB integration
+## 4.4 ADB integration (optional transport)
 
-Use Android Platform Tools and ADB for device communication.
+ADB is the optional, faster transport and the only route to
+application management and full device properties. DroidVault must
+work without it (§1.1). Use Android Platform Tools and ADB.
 
 The goal for release is to bundle a compatible ADB executable for
 supported macOS architectures rather than requiring the user to install
@@ -346,6 +384,9 @@ states. - Device disconnection during commands.
 Do not assume that connecting a USB cable automatically grants access.
 The user must enable USB debugging and authorize the Mac on the Android
 device.
+
+If no adb executable is found, DroidVault still works over MTP; the ADB
+panel only offers setup guidance.
 
 ## 4.5 ADB command execution
 
@@ -392,7 +433,8 @@ structured or carefully parsed option is available.
 The transfer engine should be independent of the UI.
 
 Responsibilities: - Validate source and destination. - Create a transfer
-task. - Execute the ADB operation. - Emit progress events. - Handle
+task. - Choose the transport (§4.9) and execute the ADB or MTP
+operation. - Emit progress events. - Handle
 cancellation. - Detect failure. - Clean up partial local files when
 safe. - Report the final outcome.
 
@@ -408,7 +450,9 @@ rename.
 For Mac-to-Android uploads: - Use a temporary remote filename when
 feasible. - Rename to the final name only after successful transfer and
 verification where supported. - Do not delete an existing destination
-without explicit user confirmation.
+without explicit user confirmation. - Over MTP, an interrupted upload
+can leave a partial object; delete it (it was created by this task) and
+report the failure.
 
 Progress reporting should distinguish: - Exact progress, when total
 bytes are known. - Indeterminate progress, when total bytes are
@@ -435,6 +479,81 @@ corruption.
 
 Temporary in-memory task state is allowed for active transfers.
 
+## 4.8 MTP integration (default transport)
+
+macOS has no built-in MTP support. DroidVault talks MTP through a
+**native helper process** that it spawns and controls, the same way it
+runs adb:
+
+-   The helper is a small standalone executable (bundled per
+    architecture). It is **not** a Node/Electron native module, so
+    Electron upgrades never require native rebuilds and a helper crash
+    cannot take down the app.
+-   Main ↔ helper communication is a line-delimited JSON request/response
+    protocol over stdin/stdout, with request IDs, cancellation, and
+    progress events. The main process validates every message from the
+    helper with Zod, like IPC input.
+-   The helper exposes a fixed set of operations (list storages, list
+    folder, stat, download, upload, create folder, rename, delete,
+    device info, battery). It never executes arbitrary MTP opcodes on
+    request.
+-   The helper's MTP library choice (e.g. libmtp/libusb in C, or another
+    maintained MTP implementation) is made in Milestone 0 against the
+    requirements below and approved by the product owner before
+    adoption (rule 19). Its license must allow distribution with an MIT
+    app (LGPL with dynamic linking is acceptable; bundle its notices).
+
+Requirements, from the feasibility spike (Appendix A):
+
+1.  **One persistent session per device.** Open the device once and keep
+    the session for the life of the connection. Rapid close/re-open
+    failed on the test phone.
+2.  **Open without a whole-device scan.** Never enumerate all objects on
+    open (libmtp's "cached" mode took minutes on a full phone). List one
+    folder at a time.
+3.  **Bulk folder listing.** Use `GetObjectPropList` (0x9805) for a
+    folder's children instead of one `GetObjectInfo` per object.
+    Per-object listing took 121.6 s for 6,551 files in DCIM/Camera ---
+    unacceptable. Stream entries to the UI as they arrive; support
+    cancelling a listing.
+4.  **Android root handle.** Use `0xFFFFFFFF` as the parent for the
+    storage root when creating objects; Android rejects `0`.
+5.  **Detect loss of MTP mode.** The test phone (MIUI) twice switched
+    itself from File transfer to "No data transfer" right after an MTP
+    protocol error. Watch for the device re-enumerating without an MTP
+    interface, end the session cleanly, and show "Choose File transfer
+    again" guidance. Avoid triggering protocol errors (never kill the
+    helper mid-transaction except on explicit cancellation, which must
+    use MTP's cancel mechanism where possible).
+6.  **Device-busy detection.** If the interface cannot be claimed, tell
+    the user another app (OpenMTP, Android File Transfer, Image Capture)
+    may be holding the phone.
+7.  **Large-file support.** Use 64-bit partial reads/writes (Android
+    extensions 0x95C1/0x95C2) where needed; report exact progress from
+    bytes transferred.
+8.  **Locked phone.** A locked phone exposes MTP without storages; show
+    "Unlock your phone" rather than an empty device.
+
+## 4.9 Device identity and transport selection
+
+-   A physical phone is identified by its **USB serial number** (USB
+    descriptor `iSerialNumber`). On the test phone this equals the adb
+    serial. The MTP `DeviceInfo` serial is a hash on modern
+    Android and must **not** be used for matching.
+-   The DeviceRegistry merges MTP and ADB observations with the same USB
+    serial into one device with `transports: { mtp?, adb? }`.
+-   If a serial cannot be determined or two devices share one, do not
+    merge; show them separately and never auto-select.
+-   Operation routing: transfers prefer ADB when authorized (setting,
+    default on); browsing may use either; application management and
+    Android version/SDK require ADB. The choice is per operation, never
+    switched mid-operation.
+-   Mixing transports on the same files needs care: Android's MTP view
+    comes from MediaStore, so files written via adb may not appear over
+    MTP until media scanning catches up (unverified; Appendix A). After
+    an ADB write, refresh listings through ADB or trigger a media scan
+    for the written paths before relying on MTP listings.
+
 ------------------------------------------------------------------------
 
 # 5. Security requirements
@@ -452,6 +571,13 @@ operations to validated, explicit user-selected paths. - Use native
 dialogs for selecting local files and folders. - Do not log file
 contents. - Do not send device information or filenames to external
 services. - No telemetry by default.
+
+Helper processes (adb, the MTP helper): - Spawned only by the main
+process with argument arrays, never through a shell. - The MTP helper
+accepts only its fixed operation set; every request field (object
+handles, names, paths) is validated in main before sending, and every
+response is validated before use. - Helper binaries are bundled with the
+app and code-signed with it; they are not downloaded at runtime.
 
 All destructive operations must require clear user confirmation: -
 Delete remote files. - Overwrite remote files. - Uninstall
@@ -475,12 +601,15 @@ DroidVault
 
 ## 6.1 Dashboard
 
-Show: - Connection status. - Connected device name/model. - Android
-version. - Storage information when available. - Quick actions: - Open
-File Explorer. - Download files. - Upload files. - View device
-information.
+Show: - Connection status and mode (File transfer / USB debugging /
+both). - Connected device name/model. - Android version (ADB) or "Turn
+on USB debugging to see this". - Storage information when available. -
+Quick actions: - Open File Explorer. - Download files. - Upload files. -
+View device information.
 
-When no device is connected, show a helpful connection guide.
+When no device is connected, show a helpful connection guide whose
+default path is: connect → unlock → choose **File transfer**. USB
+debugging setup is a separate, optional "Faster transfers" guide.
 
 ## 6.2 File Explorer
 
@@ -498,8 +627,8 @@ Show only current-session and recently completed operations needed for
 the current app session.
 
 Each task can show: - Direction. - Filename or folder name. - Source and
-destination. - Progress. - Speed, if measurable. - Status. - Cancel or
-retry action where appropriate.
+destination. - Transport (MTP or ADB). - Progress. - Speed, if
+measurable. - Status. - Cancel or retry action where appropriate.
 
 Do not turn this into a permanent activity-history or backup-history
 feature.
@@ -531,7 +660,8 @@ DroidVault/
 │   │   ├── ipc/
 │   │   ├── services/
 │   │   │   ├── adb/
-│   │   │   ├── device/
+│   │   │   ├── mtp/            (talks to the MTP helper)
+│   │   │   ├── device/         (registry merging MTP + ADB)
 │   │   │   ├── explorer/
 │   │   │   ├── transfer/
 │   │   │   ├── applications/   (post-MVP)
@@ -555,8 +685,11 @@ DroidVault/
 │   └── lib/
 │
 ├── shared/                     (IPC contracts, Zod schemas, shared types)
+├── native/
+│   └── mtp-helper/             (MTP helper source + build script)
 ├── resources/
 │   ├── adb/
+│   ├── mtp-helper/             (built helper per platform-arch)
 │   └── icons/
 ├── docs/
 ├── tests/
@@ -577,19 +710,40 @@ Build incrementally. Do not implement all modules at once.
 
 ## Milestone 0 --- Technical proof of concept
 
-Goal: Connect the developer's Android phone to a basic Electron app.
+Goal: Connect the developer's Android phone to a basic Electron app,
+over MTP with no Developer options, and optionally over ADB.
 
-Tasks: 1. Create the Electron + React + TypeScript project. 2. Configure
-secure preload and IPC. 3. Bundle or configure ADB for macOS. 4. Detect
-connected devices. 5. Display ADB device states. 6. Read model and
-Android version. 7. List accessible shared-storage directories. 8.
-Download one test image. 9. Upload one test file. 10. Disconnect and
-reconnect the device.
+Done:
 
-Acceptance criteria: - App starts on macOS. - ADB is launched and
-managed safely. - A connected, authorized Android device is detected. -
-Unauthorized/offline states are explained. - Device information is
-displayed. - A file can be downloaded and uploaded. - No shell command
+-   [x] Electron + React + TypeScript project with secure preload and
+    typed, validated IPC.
+-   [x] ADB discovery and verification (§4.4) with a safe process runner.
+-   [x] ADB device tracking (`adb track-devices`), states, and basic
+    properties (unit-tested; hardware check pending).
+-   [x] MTP feasibility spike on the Xiaomi Mi 10i (Appendix A).
+
+Remaining:
+
+1.  Choose the MTP helper implementation against §4.8 (prototype the
+    bulk `GetObjectPropList` listing first --- it is the main risk) and
+    get product-owner approval for the dependency.
+2.  Build the helper with the stdio protocol: open/persistent session,
+    device info, storages, list folder (streamed), download, upload.
+3.  MtpService in main: spawn/supervise the helper, detect MTP devices,
+    detect loss of MTP mode, device-busy and locked-phone states.
+4.  DeviceRegistry: merge MTP and ADB by USB serial; one device in the
+    UI with its available modes.
+5.  List accessible shared-storage directories, download one test image,
+    upload one test file --- over MTP, and over ADB when available.
+6.  Disconnect/reconnect and mode-switch testing on the Mi 10i.
+
+Acceptance criteria: - App starts on macOS. - With only File transfer
+mode, the phone is detected and a folder can be listed, a file
+downloaded and a file uploaded. - DCIM/Camera (6,500+ files) lists in a
+reasonable time (target: first entries in < 1 s, full list in < 10 s).
+- Leaving File transfer mode is detected and explained. - With USB
+debugging also on, the same phone appears once with both modes. - ADB
+and the MTP helper are launched and managed safely. - No shell command
 is assembled from untrusted strings.
 
 ## Milestone 1 --- Device dashboard
@@ -646,8 +800,9 @@ limitations.
 -   Apple Silicon packaging.
 -   Intel packaging if supported.
 -   DMG installer.
--   Code signing and notarization.
+-   Code signing and notarization (including the MTP helper binary).
 -   ADB license/redistribution review.
+-   MTP library license notices (e.g. LGPL) and dynamic-linking check.
 -   User documentation.
 -   GitHub release.
 -   Bug-reporting process.
@@ -669,7 +824,12 @@ during transfer. - Filename with spaces. - Unicode filename. - Very long
 filename. - Empty directory. - Large file. - Existing destination
 file. - Insufficient Mac disk space. - Insufficient Android storage. -
 Read-only or inaccessible directory. - Transfer cancellation. - ADB
-process failure. - Malformed ADB output.
+process failure. - Malformed ADB output. - Phone in "No data transfer"
+mode. - Phone switches out of File transfer mode during use. - Phone
+locked while in File transfer mode. - Another app holding the MTP
+device. - MTP helper crash or hang. - Very large folder (thousands of
+files) over MTP. - MTP and ADB active at the same time; same phone shown
+once. - File written over ADB, then listed over MTP.
 
 Test on: - Xiaomi/MIUI or HyperOS device. - Samsung device. - Pixel or
 emulator/reference Android environment.
@@ -678,12 +838,18 @@ Do not claim broad OEM compatibility based on testing only one phone.
 
 ------------------------------------------------------------------------
 
-# 10. Android and ADB limitations
+# 10. Android, MTP and ADB limitations
 
 Be explicit in the product and documentation:
 
--   USB debugging must be enabled.
--   The user must authorize the computer.
+-   MTP needs the phone unlocked and set to **File transfer** each time
+    it is connected (Android defaults to "No data transfer" for
+    security). Some OEMs may revert to charging mode on their own.
+-   Only one app at a time can use a phone's MTP connection.
+-   MTP sees shared storage only, through Android's media index; it
+    cannot show Android version, run commands, or manage apps.
+-   For ADB features, USB debugging must be enabled.
+-   For ADB, the user must authorize the computer.
 -   ADB access is not root access.
 -   ADB cannot universally read protected application-private data.
 -   Some Android/OEM versions restrict access differently.
@@ -692,8 +858,8 @@ Be explicit in the product and documentation:
 -   Some storage paths may be inaccessible.
 -   Device properties and battery/storage information may not be
     available consistently.
--   MTP and ADB are different protocols. DroidVault's initial USB
-    workflow is ADB-based.
+-   MTP and ADB are different protocols. DroidVault uses MTP by default
+    and ADB when the user has enabled it (§4.9).
 -   Xiaomi (MIUI/HyperOS) devices additionally require **Install via
     USB** for APK installation and **USB debugging (Security settings)**
     for some operations. Both are in Developer Options and may require a
@@ -731,10 +897,12 @@ incrementally.
 13. Include error handling and types, not just happy-path code.
 14. Keep Electron main/preload/renderer responsibilities separated.
 15. Keep all privileged operations out of the renderer.
-16. Use `spawn` with argument arrays for ADB; never interpolate user
-    input into shell commands. For `adb shell`, quote every dynamic
-    value for the device shell through the dedicated module (see §4.5,
-    "Device-side shell safety").
+16. Use `spawn` with argument arrays for ADB and the MTP helper; never
+    interpolate user input into shell commands. For `adb shell`, quote
+    every dynamic value for the device shell through the dedicated
+    module (see §4.5, "Device-side shell safety").
+21. Never make ADB a requirement for browsing or copying files; every
+    MVP file feature must work over MTP alone.
 17. Prefer simple solutions over unnecessary abstractions.
 18. Keep macOS-specific behavior isolated so Windows support remains
     possible.
@@ -754,21 +922,14 @@ developer's results before proceeding when hardware testing is required.
 If a requirement is ambiguous, ask one focused question rather than
 inventing product behavior.
 
-## First task for Claude
+## Current task for Claude
 
-Start with **Milestone 0 --- Technical proof of concept**.
+Continue **Milestone 0 --- Technical proof of concept** from its
+"Remaining" list (§8). The next step is choosing and prototyping the MTP
+helper, starting with bulk folder listing (`GetObjectPropList`), then
+asking the product owner to approve the MTP library.
 
 Do not start by building the complete UI or every product module.
-
-First: 1. Inspect the developer's environment and repository. 2.
-Recommend a maintained Electron + Vite + React + TypeScript setup. 3.
-Create the minimal project skeleton. 4. Configure secure Electron
-main/preload/renderer separation. 5. Add a narrow typed IPC API. 6.
-Implement ADB executable discovery/bundling strategy for macOS. 7.
-Implement device detection and parsing. 8. Display connected device
-state and basic device information. 9. Test the flow with a real
-USB-connected Android device. 10. Only then implement the first file
-listing and transfer proof of concept.
 
 The developer uses macOS and has access to a Xiaomi Mi 10i Android phone
 for initial hardware testing.
@@ -784,7 +945,7 @@ The first useful public version of DroidVault should allow a user to:
 
 1.  Install DroidVault on macOS.
 2.  Connect an Android phone over USB.
-3.  Authorize USB debugging.
+3.  Unlock it and choose **File transfer** --- no Developer options.
 4.  See the connected device.
 5.  Browse accessible shared storage.
 6.  Select files and folders.
@@ -793,6 +954,7 @@ The first useful public version of DroidVault should allow a user to:
 9.  Understand transfer progress and failures.
 10. Use the application without creating an account or relying on cloud
     services.
+11. Optionally turn on USB debugging for faster transfers.
 
 **The product succeeds when file management and transfers are reliable,
 understandable, and safe.**
@@ -805,6 +967,8 @@ reliability, simplicity, privacy, and a polished user experience.
 # 13. Reference links
 
 -   OpenMTP: https://github.com/ganeshrvel/openmtp
+-   libmtp: https://libmtp.sourceforge.net/
+-   MTP specification (USB-IF, "Media Transfer Protocol v1.1")
 -   Android Debug Bridge: https://developer.android.com/tools/adb
 -   Electron documentation: https://www.electronjs.org/docs/latest/
 -   Electron security:
@@ -815,6 +979,67 @@ reliability, simplicity, privacy, and a polished user experience.
 -   shadcn/ui: https://ui.shadcn.com/
 -   Zustand: https://zustand.docs.pmnd.rs/
 -   Zod: https://zod.dev/
+
+------------------------------------------------------------------------
+
+# Appendix A. MTP feasibility spike (2026-12-08)
+
+**Setup:** MacBook (Apple Silicon, macOS 26.6), Xiaomi Mi 10i
+(M2007J17I, MIUI), USB 2.0 link, libmtp 1.1.23 (Homebrew) driven by a
+small C prototype that opens the device uncached; adb from
+platform-tools 37.0.3. Phone storage: 114.9 GB, 4.2 GB free.
+
+**USB identities observed**
+
+  Mode                              USB VID:PID   Interfaces
+  --------------------------------- ------------- --------------------
+  File transfer + USB debugging     2717:ff48     MTP, ADB
+  No data transfer + USB debugging  18d1:4ee7     ADB only
+
+USB serial number (`iSerialNumber`) = adb serial (8 hex digits; value omitted). MTP
+DeviceInfo serial = a different 32-hex-digit hash (unusable for matching).
+
+**Results**
+
+  Test                                  MTP                    ADB
+  ------------------------------------- ---------------------- --------------------
+  Open session                          0.03 s (uncached)      n/a
+  Device info                           model, manufacturer,   full getprop
+                                        storage, battery 62%
+  List root (80 entries)                0.3--0.9 s             not measured
+  List Download (369 entries)           2.5--3.2 s             not measured
+  List DCIM/Camera (6,551 entries)      121.6 s (per-object)   not measured
+  Create folder in root                 OK with parent         n/a
+                                        0xFFFFFFFF; `0` → 2009
+                                        Invalid Object Handle
+  Upload 200 MB                         10.2 s, 19.6 MB/s      5.8 s, 34.5 MB/s
+  Download 200 MB                       6.8 s, 29.4 MB/s       5.3 s, 38.0 MB/s
+  Round-trip integrity (SHA-256)        identical              identical
+
+**Supported MTP operations of note:** GetObjectPropList (0x9805),
+GetPartialObject64 (0x95C1), SendPartialObject (0x95C2), Truncate,
+Begin/End Edit Object, Move/Copy Object, object-name set (rename),
+Battery Level property, ObjectAdded/Removed/InfoChanged events.
+
+**Problems found**
+
+1.  libmtp's bundled CLI tools (`mtp-folders`, `mtp-files`, …) open the
+    device in cached mode and enumerate every object first; on this
+    phone that ran > 120 s without finishing.
+2.  Re-opening a session immediately after closing one failed
+    repeatedly ("no MTP device").
+3.  Twice, right after an MTP protocol error (a killed mid-session
+    process; a "PTP Data Expected" 0x02FE error on GetObjectHandles after
+    adb had written files), the phone switched itself from File
+    transfer to "No data transfer" (2717:ff48 → 18d1:4ee7). ADB kept
+    working throughout. Root cause not yet confirmed (MIUI behavior vs.
+    protocol state); to be re-tested with the real helper.
+4.  OpenMTP was running on the Mac and had to be quit first; macOS
+    `icdd` (Image Capture) was also running but did not block access.
+
+**Not yet verified:** fast bulk listing via GetObjectPropList; whether
+files written via adb appear over MTP without a media scan; stability of
+a long-lived session; behavior when the phone locks mid-session.
 
 ------------------------------------------------------------------------
 
