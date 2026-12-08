@@ -1,0 +1,4 @@
+# pnpm settings file (not a multi-package workspace — this repo is a single package).
+# Only packages listed here may run install (build) scripts.
+allowBuilds:
+  electron: true

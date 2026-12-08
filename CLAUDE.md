@@ -32,10 +32,24 @@ is the source of truth:
   maintenance, or architectural impact.
 - Don't assume the Android device is connected; ask before hardware tests.
 
+## Commands
+
+- `pnpm dev` / `pnpm build` / `pnpm preview`
+- `pnpm typecheck` and `pnpm test` — run both before calling a change done.
+
 ## Project facts
 
-- Single package at the repo root (no pnpm workspace). Package manager:
-  pnpm.
+- Single package at the repo root (no pnpm workspace).
+  `pnpm-workspace.yaml` only holds pnpm settings (`allowBuilds`).
+  Package manager: pnpm. Respect pnpm's minimum-release-age guard; pick
+  an older version instead of adding exclusions.
+- Layout: `electron/main` (privileged), `electron/preload` (bridge only),
+  `src/` (React renderer), `shared/ipc` (`contract.ts` must stay
+  dependency-free because the sandboxed preload bundles it; Zod schemas go
+  in `schemas.ts`).
+- New IPC: add channel + types to `shared/ipc/contract.ts`, schema to
+  `shared/ipc/schemas.ts`, register with `createInvokeHandler` in
+  `electron/main/ipc/index.ts`, expose a named function in the preload.
 - Branches: `main` (stable), `dev` (active development).
 - License: MIT.
 - Test device: Xiaomi Mi 10i.
